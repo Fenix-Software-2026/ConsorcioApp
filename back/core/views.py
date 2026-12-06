@@ -39,15 +39,42 @@ class ReclamoViewSet(viewsets.ModelViewSet):
             return ReclamoAdminSerializer
         return ReclamoSerializer
 
+        
+    def update(self, request, *args, **kwargs):
+
+        # PUT no está permitido para ningún usuario
+        if request.method == 'PUT':
+            return Response(
+                {"detail": "No se permite reemplazar un reclamo."},
+                status=status.HTTP_405_METHOD_NOT_ALLOWED
+            )
+
+        # PATCH solamente para administradores
+        if request.user.rol != Usuario.Rol.administrador:
+            return Response(
+                {"detail": "Solo el administrador puede modificar el estado."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        # PATCH parcial
+        kwargs['partial'] = True
+        return super().update(request, *args, **kwargs)
+
+        
+    def destroy(self, request, *args, **kwargs):
+        return Response(
+            {"detail": "No se permite eliminar reclamos."},
+            status=status.HTTP_405_METHOD_NOT_ALLOWED
+    )
+        
     def perform_create(self, serializer):
-        usuario_logueado = self.request.user
-        
-        if usuario_logueado.is_staff or usuario_logueado.rol == 'administrador':
-            raise PermissionDenied("Los administradores no pueden crear reclamos.")
+            usuario_logueado = self.request.user
             
-        serializer.save(usuario=usuario_logueado, unidad=usuario_logueado.unidad)
-        
-      
+            if usuario_logueado.is_staff or usuario_logueado.rol == 'administrador':
+                raise PermissionDenied("Los administradores no pueden crear reclamos.")
+                
+            serializer.save(usuario=usuario_logueado, unidad=usuario_logueado.unidad)
+            
 
 class ComunicadoViewSet(viewsets.ModelViewSet):
     """
