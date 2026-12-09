@@ -2,7 +2,7 @@ import secrets
 import string
 
 from django.core.mail import send_mail
-from rest_framework.exceptions import PermissionDenied 
+from rest_framework.exceptions import PermissionDenied
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -18,11 +18,15 @@ from .serializers import (
     UnidadSerializer
 )
 from rest_framework.permissions import IsAuthenticated, AllowAny
+import logging
+
+security_logger = logging.getLogger('seguridad')
+
 
 class ReclamoViewSet(viewsets.ModelViewSet):
     """
     API endpoint para la gestión de reclamos del consorcio.
-    
+
     Administradores: Pueden listar, visualizar y actualizar todos los reclamos.
     Residentes: Solo visualizan y crean reclamos asociados a su unidad.
     """
@@ -39,20 +43,76 @@ class ReclamoViewSet(viewsets.ModelViewSet):
             return ReclamoAdminSerializer
         return ReclamoSerializer
 
+
+    def update(self, request, *args, **kwargs):
+        reclamo = self.get_object()
+        estado_anterior = reclamo.estado
+        # PUT no está permitido para ningún usuario
+        if request.method == 'PUT':
+            security_logger.warning(
+                'INTENTO_MODIFICAR_RECLAMO | UsuarioID=%s | Resultado=DENEGADO',
+                request.user.id
+            )
+            return Response(
+                {"detail": "No se permite reemplazar un reclamo."},
+                status=status.HTTP_405_METHOD_NOT_ALLOWED
+            )
+
+        # PATCH solamente para administradores
+        if request.user.rol != Usuario.Rol.administrador:
+            security_logger.warning(
+                'INTENTO_MODIFICAR_RECLAMO | UsuarioID=%s | Resultado=DENEGADO',
+                request.user.id)
+            return Response(
+                {"detail": "Solo el administrador puede modificar el estado."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        # PATCH parcial
+        kwargs['partial'] = True
+        response = super().update(request, *args, **kwargs)
+
+        reclamo.refresh_from_db()
+
+        if estado_anterior != reclamo.estado:
+            security_logger.info(
+                'RECLAMO_ESTADO_CAMBIADO | ReclamoID=%s | AdministradorID=%s | EstadoAnterior=%s | EstadoNuevo=%s',
+                 reclamo.id,
+                 request.user.id,
+                 estado_anterior,
+                 reclamo.estado
+            )
+
+        return response
+
+    def destroy(self, request, *args, **kwargs):
+        security_logger.warning(
+            'INTENTO_ELIMINAR_RECLAMO | UsuarioID=%s | Resultado=DENEGADO',
+            request.user.id
+        )
+        return Response(
+            {"detail": "No se permite eliminar reclamos."},
+            status=status.HTTP_405_METHOD_NOT_ALLOWED
+    )
+
     def perform_create(self, serializer):
         usuario_logueado = self.request.user
-        
+
         if usuario_logueado.is_staff or usuario_logueado.rol == 'administrador':
             raise PermissionDenied("Los administradores no pueden crear reclamos.")
-            
-        serializer.save(usuario=usuario_logueado, unidad=usuario_logueado.unidad)
-        
-      
+
+        reclamo = serializer.save(usuario=usuario_logueado, unidad=usuario_logueado.unidad)
+
+        security_logger.info(
+            'RECLAMO_CREADO | ReclamoID=%s | UsuarioID=%s',
+             reclamo.id,
+             usuario_logueado.id
+            )
 
 class ComunicadoViewSet(viewsets.ModelViewSet):
     """
     API endpoint para la publicación de comunicados oficiales.
-    
+
     Lectura (GET): Permitida para todos los usuarios autenticados.
     Escritura (POST, PUT, DELETE): Restringida exclusivamente a los administradores.
     """
@@ -61,7 +121,13 @@ class ComunicadoViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         # Django agarra al administrador dueño del token y se lo clava al comunicado solo
-        serializer.save(usuario=self.request.user)
+        comunicado = serializer.save(usuario=self.request.user)
+
+        security_logger.info(
+            'COMUNICADO_CREADO | ComunicadoID=%s | AdministradorID=%s',
+            comunicado.id,
+            self.request.user.id
+        )
 
     def get_permissions(self):
         # GET -> admin y residente
@@ -79,12 +145,28 @@ class ComunicadoViewSet(viewsets.ModelViewSet):
             permission()
             for permission in permission_classes
         ]
-    
+
+    def perform_update(self, serializer):
+        comunicado = serializer.save()
+        security_logger.info(
+            'COMUNICADO_MODIFICADO | ComunicadoID=%s | UsuarioID=%s',
+            comunicado.id,
+            self.request.user.id,
+        )
+
+    def perform_destroy(self, instance):
+        security_logger.warning(
+            'COMUNICADO_ELIMINADO | ComunicadoID=%s | AdministradorID=%s ',
+            instance.id,
+            self.request.user.id,
+        )
+        return super().perform_destroy(instance)
+
 class UsuarioViewSet(viewsets.ModelViewSet):
     """
     API endpoint para la administración de usuarios del sistema.
-    
-    Por defecto, las operaciones CRUD completas (listar, crear, editar, eliminar) 
+
+    Por defecto, las operaciones CRUD completas (listar, crear, editar, eliminar)
     están restringidas únicamente a los Administradores del Consorcio.
     """
     permission_classes = [EsAdminConsorcio]
@@ -128,28 +210,28 @@ class UsuarioViewSet(viewsets.ModelViewSet):
                  recibe current_password y new_password.
                  sin necesidad de enviar todo el objeto completo.
         """
-        usuario_actual = request.user 
-        
+        usuario_actual = request.user
+
         # --- LÓGICA PARA LEER EL PERFIL (GET) ---
         if request.method == 'GET':
             serializer = self.get_serializer(usuario_actual)
             return Response(serializer.data)
-            
+
         # --- LÓGICA PARA ACTUALIZAR EL PERFIL (PATCH) ---
         elif request.method == 'PATCH':
             serializer = self.get_serializer(
-                usuario_actual, 
-                data=request.data, 
+                usuario_actual,
+                data=request.data,
                 partial=True
             )
-            
+
             if serializer.is_valid():
                 serializer.save()
                 return Response(
-                    {"mensaje": "Los datos de tu perfil se actualizaron correctamente."}, 
+                    {"mensaje": "Los datos de tu perfil se actualizaron correctamente."},
                     status=status.HTTP_200_OK
                 )
-                
+
             # Si la validación falla, devolvemos los errores exactos
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -162,7 +244,7 @@ class UsuarioViewSet(viewsets.ModelViewSet):
         email = request.data.get('email')
         if not email:
             return Response(
-                {"error": "Debes proporcionar un correo electrónico."}, 
+                {"error": "Debes proporcionar un correo electrónico."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
@@ -171,7 +253,7 @@ class UsuarioViewSet(viewsets.ModelViewSet):
         except Usuario.DoesNotExist:
             # Por seguridad no revelamos si el correo existe o no, pero devolvemos OK
             return Response(
-                {"mensaje": "Si el correo está registrado, se han enviado las instrucciones."}, 
+                {"mensaje": "Si el correo está registrado, se han enviado las instrucciones."},
                 status=status.HTTP_200_OK
             )
 
@@ -195,8 +277,9 @@ class UsuarioViewSet(viewsets.ModelViewSet):
         nueva_password = "".join(password_chars)
 
         # Asignar y hashear la nueva contraseña en la base de datos
-        usuario.set_password(nueva_password)
-        usuario.save()
+        #usuario.set_password(nueva_password)
+        #usuario.save()
+
 
         # Enviar por SMTP
         try:
@@ -213,22 +296,43 @@ class UsuarioViewSet(viewsets.ModelViewSet):
                 recipient_list=[usuario.email],
                 fail_silently=False,
             )
+            usuario.set_password(nueva_password)
+            usuario.save()
+
+            security_logger.info(
+               'RECUPERACION_PASSWORD | UsuarioID=%s | Resultado=PASSWORD_ACTUALIZADA',
+                 usuario.id
+            )
+
         except Exception as e:
+            security_logger.exception(
+                'RECUPERACION_PASSWORD | UsuarioID=%s | Resultado=ERROR_ENVIO',
+                usuario.id
+            )
+
             return Response(
-                {"error": f"No se pudo enviar el correo: {str(e)}"}, 
+                {"error": f"No se pudo enviar el correo: {str(e)}"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
         return Response(
-            {"mensaje": "Se ha enviado una nueva contraseña temporal a tu correo."}, 
+            {"mensaje": "Se ha enviado una nueva contraseña temporal a tu correo."},
             status=status.HTTP_200_OK
         )
+
+    def perform_destroy(self, instance):
+        security_logger.warning (
+            'USUARIO_ELIMINADO | UsuarioId=%s | AdministradorID= %s',
+            instance.id,
+            self.request.user.id,)
+
+        return super().perform_destroy(instance)
 
 class UnidadViewSet(viewsets.ReadOnlyModelViewSet):
     """
     API endpoint para la consulta de unidades funcionales (departamentos/lotes).
-    
-    Vista de solo lectura (GET) protegida para administradores. 
+
+    Vista de solo lectura (GET) protegida para administradores.
     Ideal para alimentar selectores en los formularios de registro de Angular.
     """
     permission_classes = [EsAdminConsorcio]
