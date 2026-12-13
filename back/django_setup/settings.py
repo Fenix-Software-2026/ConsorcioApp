@@ -170,7 +170,7 @@ USE_TZ = True
 STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
-DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'  
+DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 AUTH_USER_MODEL = 'core.Usuario'
 
 REST_FRAMEWORK = {
@@ -190,8 +190,7 @@ REST_FRAMEWORK = {
         'anon': os.getenv('THROTTLE_ANON_RATE', '30/minute'),
         'user': os.getenv('THROTTLE_USER_RATE', '100/minute'),
         'login': os.getenv('THROTTLE_LOGIN_RATE', '5/minute'),
-    }
-    
+    },
 
 }
 
@@ -243,3 +242,39 @@ if env_bool('TRUST_PROXY_SSL', not DEBUG):
 # SECURE_HSTS_SECONDS = 31536000
 # SECURE_HSTS_INCLUDE_SUBDOMAINS = True
 # SECURE_HSTS_PRELOAD = True
+
+# CONFIGURACIÓN DE LOGGING
+# Centraliza los eventos de seguridad y auditoría de ConsorcioApp.
+# Utiliza StreamHandler para enviar los registros a la consola
+# y permitir su consulta desde los logs del servidor (Alwaysdata).
+# Logger general: 'seguridad'.
+# No registrar contraseñas, tokens ni información sensible.
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+
+    'formatters': {
+        'seguridad': {
+            'format': (
+                '%(asctime)s | %(levelname)s | '
+                '%(name)s | %(message)s'
+            ),
+        },
+    },
+
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+            'level': 'INFO',
+            'formatter': 'seguridad',
+        },
+    },
+
+    'loggers': {
+        'seguridad': {
+            'handlers': ['console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+    },
+}

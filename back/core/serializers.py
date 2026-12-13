@@ -4,12 +4,14 @@ import logging
 from django.core.mail import send_mail
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
-
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework import serializers
 from .models import Reclamo, Comunicado, Unidad, Usuario
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 logger = logging.getLogger(__name__)
+# Logger centralizado para eventos de seguridad y auditoría.
+security_logger = logging.getLogger('seguridad')
 
 class UnidadSerializer(serializers.ModelSerializer):
     class Meta:
@@ -155,6 +157,7 @@ class UsuarioSerializer(serializers.ModelSerializer):
                 secrets.choice(special)
             ]
 
+
             # Completar hasta tener 10 caracteres en total con caracteres aleatorios de cualquier tipo
             all_chars = lower + upper + digits + special
             for _ in range(6):
@@ -167,6 +170,20 @@ class UsuarioSerializer(serializers.ModelSerializer):
         usuario = Usuario.objects.create_user(
             password=password,
             **validated_data
+        )
+
+            # Registrar creación de usuario
+        request = self.context.get('request')
+        administrador_id = (
+            request.user.id
+            if request and request.user.is_authenticated
+            else 'Desconocido'
+        )
+
+        security_logger.info(
+            'USUARIO_CREADO | UsuarioID=%s | AdministradorID=%s',
+            usuario.id,
+            administrador_id
         )
 
         usuario._credenciales_no_enviadas = False
@@ -189,11 +206,11 @@ class UsuarioSerializer(serializers.ModelSerializer):
                 )
             except Exception:
                 usuario._credenciales_no_enviadas = True
-                logger.exception(
+                security_logger.exception(
                     'No se pudieron enviar las credenciales al usuario %s.',
                     usuario.username
                 )
-        
+
         # Aquí puedes implementar el envío por SMTP usando `password` como la clave provisoria
         return usuario
 
@@ -223,9 +240,22 @@ class UsuarioSerializer(serializers.ModelSerializer):
             setattr(instance, attr, value)
 
         if password:
-            instance.set_password(password)
+             try:
+                 validate_password(password, user=instance)
+             except DjangoValidationError as error:
+                 raise serializers.ValidationError({
+            'password': list(error.messages)
+        })
+
 
         instance.save()
+
+        if password:
+            security_logger.info(
+               'CAMBIO_PASSWORD_ADMIN | UsuarioID=%s',
+                instance.id
+            )
+
         return instance
 
 # Tarea 2: Serializer específico para gestionar el perfil del usuario autenticado sin exponer campos sensibles
@@ -324,6 +354,13 @@ class PerfilUsuarioSerializer(serializers.ModelSerializer):
             instance.set_password(new_password)
 
         instance.save()
+        #registra cuando realmente se cambió la contraseña.
+        if new_password:
+            security_logger.info(
+                'CAMBIO_PASSWORD | UsuarioID=%s | Resultado=EXITOSO',
+                  instance.id
+            )
+
         return instance
 
 class ReclamoSerializer(serializers.ModelSerializer):
@@ -348,7 +385,31 @@ class ReclamoAdminSerializer(serializers.ModelSerializer):
         read_only_fields = ('usuario', 'unidad', 'titulo', 'descripcion', 'categoria', 'imagen_url', 'fecha_creacion', 'fecha_actualizacion')
 
 class MiTokenSerializer(TokenObtainPairSerializer):
-    
+
+    def validate(self, attrs):
+        request = self.context.get('request')
+        username = str(attrs.get(self.username_field, ''))[:150]
+
+        ip = request.META.get('REMOTE_ADDR') if request else 'Desconocida'
+
+        try:
+            data = super().validate(attrs)
+        except AuthenticationFailed:
+            security_logger.warning(
+            'LOGIN_FALLIDO | Usuario=%s | IP=%s',
+            username,
+            ip
+            )
+            raise
+
+        security_logger.info(
+            'LOGIN_EXITOSO | UsuarioID=%s | Usuario=%s | IP=%s',
+            self.user.id,
+            self.user.username,
+            ip
+               )
+        return data
+
     @classmethod
     def get_token(cls, user):
         token = super().get_token(user)
@@ -356,5 +417,8 @@ class MiTokenSerializer(TokenObtainPairSerializer):
         # Añadimos datos personalizados ADENTRO del token de acceso
         token['rol'] = user.rol
         token['username'] = user.username
-        
         return token
+
+
+
+
